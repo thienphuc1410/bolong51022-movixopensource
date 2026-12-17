@@ -61,7 +61,7 @@ async function onRequest({ request, env }) {
   upstream.searchParams.set('api_key', key);
   try {
     const result = await fetch(upstream, {
-      method: 'GET', redirect: 'error', headers: { Accept: 'application/json' },
+      method: 'GET', redirect: 'manual', headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(12000)
     });
     if (!result.ok) return json({ error: 'TMDB', status: result.status }, result.status);

@@ -1,0 +1,45 @@
+{
+  "version": 4,
+  "demo": true,
+  "frembed": true,
+  "timeoutMs": 7500,
+  "cacheSeconds": 300,
+  "servers": [
+    {
+      "name": "Vidy",
+      "type": "embed",
+      "movie": "https://www.vidy.st/movie/{id}?color=DC2626",
+      "tv": "https://www.vidy.st/tv/{id}/{season}/{episode}?color=DC2626"
+    },
+    {
+      "name": "VidSrc",
+      "type": "embed",
+      "movie": "https://vidsrc.io/embed/movie?tmdb={id}",
+      "tv": "https://vidsrc.io/embed/tv?tmdb={id}&season={season}&episode={episode}"
+    },
+    {
+      "name": "VidLink",
+      "type": "embed",
+      "movie": "https://vidlink.pro/movie/{id}",
+      "tv": "https://vidlink.pro/tv/{id}/{season}/{episode}"
+    }
+  ],
+  "catalogs": [
+    {
+      "key": "FSTREAM",
+      "name": "FStream",
+      "movie": "/api/fstream/movie/{id}",
+      "tv": "/api/fstream/tv/{id}/season/{season}?episode={episode}",
+      "hosts": ["vidzy.org", "www.vidzy.org", "voe.sx", "uqload.is", "vidmoly.org"]
+    },
+    {
+      "key": "CATALOG",
+      "name": "Catalog",
+      "movie": "/movie/{id}",
+      "tv": "/tv/{id}/{season}/{episode}",
+      "hosts": []
+    }
+  ],
+  "movies": {},
+  "episodes": {}
+}

@@ -1,0 +1,244 @@
+name: FS11 - Kiem tra 50-100 phim
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: 'Số phim trong mẫu, bao gồm phim đối chứng'
+        type: choice
+        options: ['5', '50', '100']
+        default: '5'
+        required: true
+permissions: {}
+concurrency:
+  group: fs11-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - name: Đối chiếu FS11 với TMDB, chỉ xuất báo cáo
+        env:
+          SAMPLE_SIZE: ${{ inputs.size }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          # Fixed public sample. The first item is the control, with a known TMDB ID.
+          import csv, html, json, os, re, subprocess, time, unicodedata
+          from collections import Counter
+          from pathlib import Path
+          from urllib.parse import urlencode
+          ids = """
+          15132199 15141906 15141903 15141233 15141898 15141897 15141896 15134662 15141892 15141891
+          15137266 15141284 15141889 15141888 15141886 15141885 15141887 15141881 15141880 15141879
+          15141873 15141863 15139642 15141285 15141860 15141858 15141859 15141857 15141856 15141854
+          15141840 15141836 15141834 15136136 15141528 15141833 15141831 15141575 15141819 15141381
+          15128566 15141830 15141787 15141140 15141435 15141829 15141801 15141797 15141316 15138913
+          15141815 15141802 15141104 15141726 15141727 15141704 15141798 15141789 15140993 15141762
+          15141760 15141752 15141747 15141744 15141721 15141720 15141714 15141696 15136693 15141680
+          15136488 15141749 15141786 15141785 15141784 15141783 15141712 15141707 15141705 15141691
+          15141006 15122686 15141659 15141635 15141612 15141610 15140976 15141576 15141563 15141651
+          15141611 15141646 15141645 15141653 15141630 15141617 15141616 15141613 15141606 15141585
+          """.split()
+          limit = int(os.environ['SAMPLE_SIZE'])
+          assert len(set(ids)) == len(ids) == 100 and limit in (5, 50, 100)
+          assert ids[0] == '15132199' and all(x.isdigit() for x in ids)
+          base = 'https://movixz.pages.dev/api/tmdb/3/'
+          out = Path('report')
+          out.mkdir(exist_ok=True)
+          cols = 'stt fs11_id ten_fs11 ten_goc nam ket_qua tmdb_id ung_vien ten_tmdb poster_trung bo_poster dao_dien_trung so_dien_vien_trung phut_fs11 phut_tmdb vidzy_html ly_do trang_fs11 trang_tmdb phat_tren_movix ghi_chu'.split()
+          class FetchError(Exception):
+              pass
+          class Stop(FetchError):
+              pass
+
+          def get(url):
+              # No cookies, no redirects, no retries after denial or throttling.
+              source = 'TMDB qua Movix' if url.startswith(base) else 'FS11'
+              try:
+                  p = subprocess.run(['curl','-q','-sS','--compressed','--proto','=https','--connect-timeout','7','--max-time','15',
+                      '--max-filesize','5000000','-w','\n%{http_code}',url],capture_output=True, timeout=19)
+              except subprocess.TimeoutExpired:
+                  raise FetchError(source+' quá thời gian')
+              data,_,status = p.stdout.rpartition(b'\n')
+              code = status.decode('ascii','ignore')
+              if code in ('401','403','429','451'):
+                  raise Stop(source+' HTTP '+code)
+              if p.returncode or code != '200':
+                  raise FetchError(source+' HTTP '+code+' / curl '+str(p.returncode))
+              return data.decode('utf-8-sig','replace')
+
+          def api(path):
+              time.sleep(0.45)
+              try:
+                  obj = json.loads(get(base+path))
+              except ValueError:
+                  raise FetchError('Phản hồi TMDB sai định dạng')
+              if not isinstance(obj,dict) or obj.get('success') is False:
+                  raise FetchError('TMDB không trả dữ liệu')
+              return obj
+
+          def first(pattern, txt):
+              m = re.search(pattern,txt,re.I|re.S)
+              return m.group(1) if m else ''
+
+          def plain(txt):
+              return ' '.join(html.unescape(re.sub('<[^>]*>', ' ', txt)).split()).strip()[:250]
+
+          def key(txt):
+              s = unicodedata.normalize('NFKD',str(txt or '').casefold())
+              return ''.join(c for c in s if c.isalnum())
+
+          def person_list(val):
+              return {key(t) for t in val.split(',') if key(t)}
+
+          def check(r):
+              s = get(r['trang_fs11'])
+              tag = first(r'(<div\b[^>]*\bid="film-data"[^>]*>)',s)
+              attrs = dict(re.findall(r'data-([\w-]+)="([^"]*)"',tag))
+              if attrs.get('newsid') != r['fs11_id']:
+                  raise FetchError('Thiếu hoặc sai mã phim trên FS11')
+              def field(label):
+                  return plain(first(r'<li[^>]*>\s*<span[^>]*>\s*'+label+r'\s*:\s*</span>(.*?)</li>',s))
+              title, orig = plain(attrs.get('title','')),field('Titre Original')
+              year = first(r'class="[^"]*\brelease_date\b[^"]*"[^>]*>[^<]*<a[^>]*>\s*(\d{4})',s)
+              rt = first(r'class="runtime"[^>]*>(.*?)</span>',s)
+              dur = re.search(r'\b(\d{1,2})\s*h\s*(\d{1,2})?',plain(rt),re.I)
+              mins = int(dur[1])*60+int(dur[2] or 0) if dur else 0
+              directors, actors = person_list(field('Réalisateur')),person_list(field('Acteurs'))
+              poster = first(r'^https://image\.tmdb\.org/t/p/(?:original|w\d+)(/[\w.-]+)$',attrs.get('affiche',''))
+              n = len(set(re.findall(r'data-url="(https://vidzy\.org/embed-[A-Za-z0-9]+\.html)"',s,re.I)))
+              r.update(ten_fs11=title,ten_goc=orig,nam=year,phut_fs11=mins or '',vidzy_html=n)
+              names = {key(title),key(orig)}-{''}
+              if not year or not names:
+                  r['ly_do']='Thiếu tên hoặc năm'
+                  return
+              def matches(x):
+                  return (str(x.get('id','')).isdigit() and str(x.get('release_date',''))[:4] == year and
+                          bool(names & {key(x.get('title')),key(x.get('original_title'))}))
+              hits = {}
+              for name in dict.fromkeys([orig,title]):
+                  if not name:
+                      continue
+                  query = urlencode(dict(query=name.replace(':',''),language='fr-FR',year=year))
+                  data = api('search/movie?'+query)
+                  if not isinstance(data.get('results'),list):
+                      raise FetchError('Tìm kiếm TMDB thiếu danh sách')
+                  if data.get('total_pages',0)>1:
+                      r['ly_do']='Tìm kiếm có nhiều trang, cần đối chiếu'
+                      return
+                  hits.update({str(x['id']):x for x in data['results'] if matches(x)})
+                  if hits:
+                      break
+              r['ung_vien'] = ', '.join(hits)
+              if len(hits) != 1:
+                  r['ly_do']='Nhiều phim trùng tên và năm' if hits else 'Không tìm thấy phim cùng tên và năm'
+                  return
+              mid = next(iter(hits))
+              r['trang_tmdb']='https://www.themoviedb.org/movie/'+mid
+              detail = api('movie/'+mid+'?language=fr-FR&append_to_response=credits,images,external_ids,alternative_titles')
+              if str(detail.get('id')) != mid:
+                  raise FetchError('TMDB trả sai mã chi tiết')
+              pics = {detail.get('poster_path')}|{p.get('file_path') for p in (detail.get('images') or {}).get('posters',[])}
+              if poster and poster not in pics:
+                  more = api('movie/'+mid+'/images')
+                  if str(more.get('id'))!=mid or not isinstance(more.get('posters'),list):
+                      raise FetchError('Không xác nhận được danh sách poster')
+                  pics.update(m.get('file_path') for m in more['posters'])
+                  r['bo_poster']='tat_ca'
+              elif poster:
+                  r['bo_poster']='fr-FR'
+              credits = detail.get('credits') or {}
+              dirs = {key(m.get('name')) for m in credits.get('crew',[]) if m.get('job')=='Director'}
+              cast = {key(m.get('name')) for m in credits.get('cast',[])[:25]}
+              ok_p, ok_d, count = bool(poster and poster in pics), bool(directors & dirs),len(actors & cast)
+              length = int(detail.get('runtime') or 0)
+              r.update(ten_tmdb=detail.get('title',''),phut_tmdb=length or '',poster_trung=int(ok_p),
+                       dao_dien_trung=int(ok_d),so_dien_vien_trung=count)
+              issues = []
+              if not matches(detail): issues.append('tên hoặc năm')
+              if orig and key(orig)!=key(detail.get('original_title')): issues.append('tên gốc')
+              if not ok_p: issues.append('poster')
+              if not ok_d: issues.append('đạo diễn')
+              if count<2: issues.append('dưới 2 diễn viên trùng')
+              if not mins or not length or abs(mins-length)>3: issues.append('thời lượng')
+              if r['fs11_id']=='15132199' and mid!='969681': issues.append('sai mã đối chứng')
+              if issues:
+                  r['ly_do']='Kiểm tra lại ' + ', '.join(issues)
+                  return
+              r.update(ket_qua='KHOP',tmdb_id=mid,ly_do='Đủ điều kiện đối chiếu tự động')
+
+          def safe(v):
+              s = ' '.join(str(v).split())
+              return "'"+s if s.startswith(('=','+','-','@')) else s
+
+          start=time.monotonic()
+          rows=[]
+          stop=''
+          errors=0
+          for i,ident in enumerate(ids[:limit],1):
+              r = dict(stt=i,fs11_id=ident,trang_fs11='https://fs11.site/index.php?newsid='+ident,
+                       ket_qua='XEM_LAI',phat_tren_movix='CHUA_THU')
+              rows.append(r)
+              if not stop and time.monotonic()-start>80*60:
+                  stop="Đã dùng 80 phút, lưu báo cáo hiện có"
+              if stop:
+                  r.update(ket_qua='CHUA_CHAY',ly_do=stop)
+                  continue
+              if i>1: time.sleep(2)
+              try:
+                  check(r)
+                  errors=0
+              except Stop as e:
+                  stop='Dừng khi nhận '+str(e)
+                  r.update(ket_qua='LOI',ly_do=stop)
+              except Exception as e:
+                  errors+=1
+                  msg=str(e) if isinstance(e,FetchError) else 'Lỗi đọc dữ liệu '+type(e).__name__
+                  r.update(ket_qua='LOI',ly_do=msg)
+                  if errors>=3: stop='Dừng do 3 lỗi liên tiếp'
+              print(f"{i}/{limit} FS11 {ident} {r['ket_qua']} {r.get('tmdb_id','')}",flush=True)
+              if i==1 and r.get('tmdb_id')!='969681' and not stop:
+                  stop='Phim đối chứng không khớp. Kiểm tra dòng 1 trước khi chạy tiếp.'
+          dupes=Counter(r['ung_vien'] for r in rows if r.get('ung_vien','').isdigit())
+          for r in rows:
+              if r.get('tmdb_id') and dupes[r['tmdb_id']]>1:
+                  r.update(ket_qua='XEM_LAI',tmdb_id='',ly_do='Nhiều trang FS11 cùng một ứng viên TMDB')
+          with (out/'ket-qua.csv').open('w',encoding='utf-8-sig',newline='') as f:
+              writer=csv.DictWriter(f,fieldnames=cols)
+              writer.writeheader()
+              writer.writerows({k:safe(v) for k,v in r.items()} for r in rows)
+          counts=Counter(r['ket_qua'] for r in rows)
+          vidzy=sum(1 for r in rows if r.get('vidzy_html',0)>0)
+          combined=sum(1 for r in rows if r['ket_qua']=='KHOP' and r.get('vidzy_html',0)>0)
+          control = rows[0].get('tmdb_id')=='969681'
+          summary = f"""## FS11 · {limit} phim
+          | Chỉ số | Số phim |
+          | --- | ---: |
+          | KHOP | {counts['KHOP']} |
+          | XEM_LAI | {counts['XEM_LAI']} |
+          | LOI | {counts['LOI']} |
+          | CHUA_CHAY | {counts['CHUA_CHAY']} |
+          | Có dấu hiệu Vidzy trong HTML | {vidzy} |
+          | KHOP và có dấu hiệu Vidzy | {combined} |
+
+          Đối chứng 15132199 → 969681 **{'ĐẠT' if control else 'CẦN KIỂM TRA'}**. {stop}
+
+          Tải **fs11-report** để xem ket-qua.csv. Tên tệp poster được so sánh trực tiếp.
+          Mã khớp là gợi ý cần xác nhận. Không thử phát video hay cập nhật website.
+          """
+          print(summary)
+          (out/'tom-tat.md').write_text(summary,encoding='utf-8')
+          if os.environ.get('GITHUB_STEP_SUMMARY'):
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f: f.write(summary)
+          if stop or not control or counts['LOI'] or counts['KHOP']==0:
+              raise SystemExit(1)
+          PY
+      - name: Tải lên kết quả đối chiếu
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fs11-report
+          path: report/
+          if-no-files-found: error
+          retention-days: 7
